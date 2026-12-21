@@ -21,14 +21,19 @@ expected behavior versus actionable risk.
 
 ### Scoping
 
-| Scope | Effect | `scope_type` | `scope_id` |
-|-------|--------|--------------|------------|
-| Workspace | All assistants in the workspace see the rule | `workspace` | workspace name (e.g. `my-workspace`) |
-| Persona (assistant) | Only a specific assistant sees the rule | `persona` | persona name |
-| Platform | All workspaces in the organization | `platform` | `null` |
+| Scope | Effect | `scope` |
+|-------|--------|---------|
+| Workspace | Every chat turn in the workspace sees the rule (workspace admins only) | `workspace` |
+| User | Only your own chat turns see the rule | `user` |
 
-Most rules should be **workspace-scoped**. Use persona scope only when different
-assistants need different interpretation behavior.
+Most rules should be **workspace-scoped**. There are no agent-, persona- or
+platform-scoped rules: guidance for one agent belongs in that agent's
+instructions (`agent.md`). Plugin rules ship with installed plugins and are not
+created here. A rule can narrow itself with `applies_to`
+(`{"connectors": [...], "types": [...]}`).
+
+If the caller is an agent, a create or update is staged as a changeset
+(`status: pending_approval`) and takes effect once a person approves it.
 
 ### Rule anatomy
 
@@ -51,7 +56,7 @@ Be better at analyzing Kubernetes issues.
 ### 1. Audit existing rules
 
 ```
-list_chat_rules(scope_type="workspace", scope_id="my-workspace")
+list_chat_rules(workspace_name="my-workspace", scope="workspace")
 ```
 
 ### 2. Identify noise patterns
@@ -71,8 +76,8 @@ are repeated noise vs actual issues. Common noise sources:
 create_chat_rule(
     name="Deprioritize Node Pressure",
     rule_content="Node memory and CPU pressure in shared lab clusters is expected background noise. Mention it briefly but prioritize application-level issues (crash loops, error logs, failed dependencies) first. Only escalate node pressure if it correlates with pod evictions affecting user workloads.",
-    scope_type="workspace",
-    scope_id="my-workspace"
+    workspace_name="my-workspace",
+    scope="workspace"
 )
 ```
 
@@ -118,7 +123,7 @@ name: "Release Window Q1-Sprint3"
 content: "From March 25-28, the payments service is being migrated to a new database. Connection errors and increased latency from payments-api are expected during this window. Focus on non-payments services for actionable issues."
 ```
 
-Mark temporary rules with `is_active=False` when the event passes, or delete them.
+Disable temporary rules with `update_chat_rule(..., is_active=False)` when the event passes.
 
 ## Writing tips
 
