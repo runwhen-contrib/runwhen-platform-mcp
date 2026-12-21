@@ -161,3 +161,28 @@ def test_key_tools_have_parameters(tools, tool_name) -> None:
     params = tool.parameters or {}
     props = params.get("properties", {}) if isinstance(params, dict) else {}
     assert len(props) > 0, f"Tool {tool_name} should have parameters"
+
+
+class TestChatRuleV4Schemas:
+    """Chat-rule tools use the v4 vocabulary (scope workspace|user, no scope_id/paging)."""
+
+    @staticmethod
+    def _props(name: str) -> set[str]:
+        import asyncio
+
+        tools = asyncio.run(mcp.list_tools())
+        tool = next(t for t in tools if t.name == name)
+        return set(tool.parameters["properties"])
+
+    def test_list_params(self) -> None:
+        assert self._props("list_chat_rules") == {"workspace_name", "scope", "is_active"}
+
+    def test_create_params(self) -> None:
+        props = self._props("create_chat_rule")
+        assert {"scope", "applies_to", "description", "rule_content"} <= props
+        assert not {"scope_type", "scope_id"} & props
+
+    def test_update_params(self) -> None:
+        props = self._props("update_chat_rule")
+        assert {"applies_to", "description", "rule_content", "is_active"} <= props
+        assert not {"scope_type", "scope_id"} & props

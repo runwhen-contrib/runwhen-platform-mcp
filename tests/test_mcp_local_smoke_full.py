@@ -466,7 +466,7 @@ class TestChatConfig:
                     "list_chat_rules",
                     {"workspace_name": ws},
                 )
-                assert isinstance(payload, dict)
+                assert isinstance(payload, (dict, list))  # v4 returns a plain list
 
         _run(_test())
 
