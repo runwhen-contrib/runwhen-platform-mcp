@@ -83,8 +83,9 @@ async def _run_remote_smoke() -> None:
     timeout = httpx.Timeout(120.0, connect=30.0)
     async with (
         httpx.AsyncClient(headers=headers, timeout=timeout) as http,
-        streamable_http_client(url, http_client=http) as (read, write, _get_sid),
-        ClientSession(read, write) as session,
+        # mcp 4.x yields (read, write); older releases add a session-id getter.
+        streamable_http_client(url, http_client=http) as streams,
+        ClientSession(streams[0], streams[1]) as session,
     ):
         init = await session.initialize()
         assert init.serverInfo is not None
