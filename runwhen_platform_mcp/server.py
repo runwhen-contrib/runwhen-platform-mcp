@@ -3379,37 +3379,52 @@ async def get_workspace_chat_config(
     return _json_response(data)
 
 
+_RULE_SCOPES = ("workspace", "user")
+_RULE_PENDING_NOTE = (
+    "Change staged for approval: the caller is an agent, so papi recorded a "
+    "changeset instead of applying it. It takes effect once a human approves it."
+)
+
+
+def _check_rule_scope(scope: str) -> str | None:
+    if scope not in _RULE_SCOPES:
+        return f"Invalid scope {scope!r}; expected one of: {', '.join(_RULE_SCOPES)}."
+    return None
+
+
+def _rule_write_response(status_code: int, data: Any) -> str:
+    """Return a v4 rule write result; 202 means a staged changeset awaiting approval."""
+    if status_code == 202:
+        return _json_response(
+            {"status": "pending_approval", "note": _RULE_PENDING_NOTE, "changeset": data}
+        )
+    return _json_response(data)
+
+
 @mcp.tool()
 async def list_chat_rules(
     workspace_name: str = Field(description="The workspace to query (e.g. 't-oncall')."),
-    scope_type: Annotated[
-        str | None, Field(description="Filter by scope (platform, org, workspace, persona, user).")
+    scope: Annotated[
+        str | None, Field(description="Filter by scope: 'workspace' or 'user'.")
     ] = None,
-    scope_id: Annotated[
-        str | None,
-        Field(description="Filter by scope ID (e.g. workspace name, or None for platform)."),
+    is_active: Annotated[
+        bool | None, Field(description="Filter by enabled status (applied client-side).")
     ] = None,
-    is_active: Annotated[bool | None, Field(description="Filter by active status.")] = None,
-    page: int = Field(default=1, description="Page number (1-based)."),
-    page_size: int = Field(default=50, description="Items per page (1-200)."),
 ) -> str:
-    """List chat rules (workspace chat rules).
-
-    Uses AgentFarm internal API; may require network access.
-    """
+    """List chat rules (papi v4 workspace rules)."""
+    if scope is not None and (err := _check_rule_scope(scope)):
+        return _json_response({"error": err})
     ws = await _resolve_workspace(workspace_name)
-    params: dict[str, Any] = {"page": page, "page_size": page_size}
-    if scope_type is not None:
-        params["scope_type"] = scope_type
-    if scope_id is not None:
-        params["scope_id"] = scope_id
-    if is_active is not None:
-        params["is_active"] = is_active
+    params: dict[str, Any] = {}
+    if scope is not None:
+        params["scope"] = scope
     try:
-        data = await _papi_get(f"/api/v3/workspaces/{ws}/chat-config/rules", params=params)
-        return _json_response(data)
+        data = await _papi_get(f"/api/v4/workspaces/{ws}/rules", params=params or None)
     except (ValueError, httpx.HTTPStatusError) as e:
         return _json_response({"error": str(e)})
+    if is_active is not None and isinstance(data, list):
+        data = [r for r in data if r.get("enabled") == is_active]
+    return _json_response(data)
 
 
 @mcp.tool()
@@ -3420,7 +3435,7 @@ async def get_chat_rule(
     """Get a single chat rule by ID (full content)."""
     ws = await _resolve_workspace(workspace_name)
     try:
-        data = await _papi_get(f"/api/v3/workspaces/{ws}/chat-config/rules/{rule_id}")
+        data = await _papi_get(f"/api/v4/workspaces/{ws}/rules/{rule_id}")
         return _json_response(data)
     except (ValueError, httpx.HTTPStatusError) as e:
         return _json_response({"error": str(e)})
@@ -3429,39 +3444,52 @@ async def get_chat_rule(
 @mcp.tool()
 async def create_chat_rule(
     name: str = Field(description="Human-readable name for the rule."),
-    rule_content: str = Field(description="Markdown content of the rule."),
-    scope_type: str = Field(description="One of platform, org, workspace, persona, user."),
+    rule_content: str = Field(description="Markdown body of the rule."),
     workspace_name: str = Field(
         description="The workspace to create the rule in (e.g. 't-oncall')."
     ),
-    scope_id: Annotated[
-        str | None, Field(description="Scope ID (null for platform; workspace name for workspace).")
+    scope: str = Field(
+        default="workspace",
+        description="'workspace' (all members) or 'user' (only the caller).",
+    ),
+    description: Annotated[str | None, Field(description="Short description of the rule.")] = None,
+    applies_to: Annotated[
+        dict[str, list[str]] | None,
+        Field(
+            description="Optional restriction, e.g. {'connectors': ['kubernetes'], "
+            "'types': ['kubernetes:namespace']}. Only 'connectors' and 'types' keys."
+        ),
     ] = None,
-    is_active: bool = Field(default=True, description="Whether the rule is active."),
+    is_active: bool = Field(default=True, description="Whether the rule is enabled."),
+    slug: Annotated[
+        str | None, Field(description="Optional file name (lowercase-dashes); derived from name.")
+    ] = None,
 ) -> str:
-    """Create a chat rule. Uses AgentFarm internal API.
+    """Create a chat rule via the papi v4 rules API.
 
     Skill: runwhen-skill://manage-rules (scoping + wording guidance).
+    If the caller is an agent, papi stages a changeset (HTTP 202) that awaits approval.
     """
+    if err := _check_rule_scope(scope):
+        return _json_response({"error": err})
     ws = await _resolve_workspace(workspace_name)
-    resolved_scope_id = scope_id
-    if scope_type == "persona" and scope_id is not None:
-        try:
-            resolved_scope_id = _normalize_chat_persona_scope_id(ws, scope_id)
-        except ValueError as exc:
-            return _json_response({"error": str(exc)})
     body: dict[str, Any] = {
+        "scope": scope,
         "name": name,
-        "rule_content": rule_content,
-        "scope_type": scope_type,
-        "scope_id": resolved_scope_id,
-        "is_active": is_active,
+        "body": rule_content,
+        "enabled": is_active,
     }
+    if description is not None:
+        body["description"] = description
+    if applies_to is not None:
+        body["appliesTo"] = applies_to
+    if slug is not None:
+        body["slug"] = slug
     try:
-        status_code, data = await _papi_post(f"/api/v3/workspaces/{ws}/chat-config/rules", body)
-        return _json_response(data)
+        status_code, data = await _papi_post(f"/api/v4/workspaces/{ws}/rules", body)
     except (ValueError, httpx.HTTPStatusError) as e:
         return _json_response({"error": str(e)})
+    return _rule_write_response(status_code, data)
 
 
 @mcp.tool()
@@ -3469,42 +3497,44 @@ async def update_chat_rule(
     rule_id: int = Field(description="The rule ID to update."),
     workspace_name: str = Field(description="The workspace the rule belongs to (e.g. 't-oncall')."),
     name: Annotated[str | None, Field(description="New rule name.")] = None,
-    rule_content: Annotated[str | None, Field(description="New markdown content.")] = None,
-    scope_type: Annotated[str | None, Field(description="New scope type.")] = None,
-    scope_id: Annotated[str | None, Field(description="New scope ID.")] = None,
-    is_active: Annotated[bool | None, Field(description="Set active/inactive.")] = None,
+    rule_content: Annotated[str | None, Field(description="New markdown body.")] = None,
+    description: Annotated[str | None, Field(description="New description.")] = None,
+    applies_to: Annotated[
+        dict[str, list[str]] | None,
+        Field(description="New appliesTo ({'connectors': [...], 'types': [...]})."),
+    ] = None,
+    is_active: Annotated[bool | None, Field(description="Enable/disable the rule.")] = None,
 ) -> str:
-    """Update an existing chat rule by ID."""
+    """Update a chat rule by ID (PATCH; only the fields you pass change).
+
+    Scope and slug cannot change. If the caller is an agent, papi stages a
+    changeset (HTTP 202) that awaits approval.
+    """
     ws = await _resolve_workspace(workspace_name)
     body: dict[str, Any] = {}
     if name is not None:
         body["name"] = name
     if rule_content is not None:
-        body["rule_content"] = rule_content
-    if scope_type is not None:
-        body["scope_type"] = scope_type
-    if scope_id is not None:
-        effective_scope_type = scope_type
-        if effective_scope_type is None:
-            try:
-                existing = await _papi_get(f"/api/v3/workspaces/{ws}/chat-config/rules/{rule_id}")
-                effective_scope_type = existing.get("scope_type") or existing.get("scopeType")
-            except (ValueError, httpx.HTTPStatusError) as e:
-                return _json_response({"error": str(e)})
-        if effective_scope_type == "persona":
-            try:
-                body["scope_id"] = _normalize_chat_persona_scope_id(ws, scope_id)
-            except ValueError as exc:
-                return _json_response({"error": str(exc)})
-        else:
-            body["scope_id"] = scope_id
+        body["body"] = rule_content
+    if description is not None:
+        body["description"] = description
+    if applies_to is not None:
+        body["appliesTo"] = applies_to
     if is_active is not None:
-        body["is_active"] = is_active
+        body["enabled"] = is_active
+    if not body:
+        return _json_response({"error": "No fields to update; pass at least one field."})
     try:
-        _, data = await _papi_put(f"/api/v3/workspaces/{ws}/chat-config/rules/{rule_id}", body)
-        return _json_response(data)
+        status_code, data = await _papi_patch(f"/api/v4/workspaces/{ws}/rules/{rule_id}", body)
     except (ValueError, httpx.HTTPStatusError) as e:
-        return _json_response({"error": str(e)})
+        msg = str(e)
+        if "revision_mismatch" in msg:
+            msg = (
+                "The rule was changed by someone else (revision_mismatch). "
+                f"Re-read it with get_chat_rule and retry. Detail: {msg}"
+            )
+        return _json_response({"error": msg})
+    return _rule_write_response(status_code, data)
 
 
 @mcp.tool()
@@ -3816,9 +3846,9 @@ async def update_chat_command(
 # ``persona_name`` to ``workspace_chat``. Assistants are human-managed (never
 # touched by the upload/sync pipeline), so writes here persist directly.
 #
-# Tailor an assistant's behavior by attaching persona-scoped chat rules and
-# commands: call ``create_chat_rule`` / ``create_chat_command`` with
-# ``scope_type="persona"`` and ``scope_id=<short_name>``.
+# Tailor an assistant's behavior by attaching persona-scoped chat commands:
+# call ``create_chat_command`` with ``scope_type="persona"`` and
+# ``scope_id=<short_name>``. Rules use the v4 rules API (scope workspace|user).
 # ---------------------------------------------------------------------------
 
 _ASSISTANT_NAME_MAX_LEN = 63
@@ -4052,9 +4082,8 @@ async def create_assistant(
     ``short_name`` you choose becomes the ``persona_name`` for ``workspace_chat``.
 
     After creating the assistant, shape its behavior by attaching
-    persona-scoped rules and commands:
+    persona-scoped commands (chat rules are workspace/user scoped only):
 
-        create_chat_rule(scope_type="persona", scope_id=short_name, ...)
         create_chat_command(scope_type="persona", scope_id=short_name, ...)
 
     This is an UPSERT — calling it again with an existing short_name REPLACES

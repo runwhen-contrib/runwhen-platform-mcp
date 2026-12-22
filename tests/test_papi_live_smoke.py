@@ -78,7 +78,7 @@ def test_list_workspaces_strict_json(live_server) -> None:
         ("get_workspace_chat_config", lambda s, ws: s.get_workspace_chat_config(ws)),
         (
             "list_chat_rules",
-            lambda s, ws: s.list_chat_rules(scope_type="workspace", scope_id=ws),
+            lambda s, ws: s.list_chat_rules(ws, scope="workspace"),
         ),
         (
             "list_chat_commands",
